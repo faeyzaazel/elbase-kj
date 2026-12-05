@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const cors = require('cors');
 const { Pool } = require('pg');
 
@@ -8,6 +9,16 @@ const PORT = process.env.PORT || 5000;
 
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
+app.set('trust proxy', 1);
+
+// Konfigurasi Rate Limiting (maksimal 30 request per menit per IP)
+const searchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' }
+});
 
 // Koneksi PostgreSQL (Neon)
 const pool = new Pool({
@@ -332,44 +343,54 @@ app.post('/api/signup', async (req, res) => {
 });
 
 // =========================================================================
-// 2. STUDENTS DIRECTORY & SEARCH API (VULNERABLE TO ReDoS / DoS)
+// 2. STUDENTS DIRECTORY & SEARCH API (PATCHED AGAINST DoS & ReDoS)
 // =========================================================================
-app.get('/api/students', async (req, res) => {
-  const q = req.query.q ? req.query.q.trim() : '';
+app.get('/api/students', searchLimiter, async (req, res) => {
+  const q = String(req.query.q || '').trim();
+
+  // Validasi panjang karakter input maksimal 50 karakter
+  if (q.length > 50) {
+    return res.status(400).json({ error: 'Kata kunci pencarian maksimal 50 karakter.' });
+  }
 
   try {
     let result;
     if (!q) {
-      result = await pool.query('SELECT * FROM students ORDER BY name ASC');
+      result = await pool.query({
+        text: 'SELECT * FROM students ORDER BY name ASC LIMIT 50',
+        query_timeout: 3000
+      });
       return res.json(result.rows);
     }
 
-    result = await pool.query(
-      'SELECT * FROM students WHERE LOWER(name) LIKE LOWER($1) OR npm LIKE $2 ORDER BY name ASC',
-      [`%${q}%`, `%${q}%`]
-    );
-
-    // [VULNERABILITY: ReDoS - Catastrophic Backtracking + No Rate Limiting]
-    // Input seperti "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!" akan membuat CPU server hang
-    const vulnerableRegex = /^([a-zA-Z0-9\s]+)*$/;
-    vulnerableRegex.test(q);
+    // Pencarian aman berdasarkan name atau npm dengan LIMIT 20 dan query_timeout 3 detik
+    // (Regex rentan ReDoS telah dihapus sepenuhnya)
+    result = await pool.query({
+      text: 'SELECT * FROM students WHERE LOWER(name) LIKE LOWER($1) OR npm LIKE $2 ORDER BY name ASC LIMIT 20',
+      values: [`%${q}%`, `%${q}%`],
+      query_timeout: 3000
+    });
 
     return res.json(result.rows);
   } catch (err) {
-    return res.status(500).json({ message: 'Database error: ' + err.message });
+    return res.status(503).json({ error: 'Layanan sedang sibuk atau waktu kueri habis.' });
   }
 });
 
 // Endpoint Detail Profil Mahasiswa
-app.get('/api/students/:npm', async (req, res) => {
+app.get('/api/students/:npm', searchLimiter, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM students WHERE npm = $1', [req.params.npm]);
+    const result = await pool.query({
+      text: 'SELECT * FROM students WHERE npm = $1',
+      values: [req.params.npm],
+      query_timeout: 3000
+    });
     if (result.rows.length === 0) {
       return res.status(404).json({ message: 'Data mahasiswa tidak ditemukan!' });
     }
     return res.json(result.rows[0]);
   } catch (err) {
-    return res.status(500).json({ message: 'Database error: ' + err.message });
+    return res.status(503).json({ error: 'Layanan sedang sibuk atau waktu kueri habis.' });
   }
 });
 
