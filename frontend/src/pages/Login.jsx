@@ -32,7 +32,13 @@ export default function Login() {
       localStorage.setItem('elbase_user', data.username);
 
       // [VULNERABILITY: OPEN REDIRECT]
-      window.location.href = data.redirectUrl;
+      // Mitigation
+      const targetUrl = typeof data.redirectUrl === 'string' ? data.redirectUrl.trim() : '/dashboard';
+      if (targetUrl.startsWith('/') && !targetUrl.startsWith('//')) {
+        window.location.href = targetUrl;
+      } else {
+        window.location.href = '/dashboard';
+      }
     } catch {
       setError('Failed to connect to server!');
     }

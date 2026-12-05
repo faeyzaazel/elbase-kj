@@ -286,9 +286,21 @@ async function seedStudentsIfEmpty() {
 
 seedStudentsIfEmpty();
 
-// =========================================================================
+// Fungsi helper validasi redirect path internal (Allow-list relative path)
+function sanitizeRedirectPath(nextPath) {
+  if (typeof nextPath !== 'string' || !nextPath.trim()) {
+    return '/dashboard';
+  }
+  const trimmed = nextPath.trim();
+  // Hanya izinkan relative path yang diawali satu '/' dan bukan '//' atau '/\'
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed;
+  }
+  // Tolak domain eksternal dan kembalikan ke default aman
+  return '/dashboard';
+}
+
 // 1. AUTHENTICATION API (VULNERABLE TO OPEN REDIRECT)
-// =========================================================================
 app.post('/api/login', async (req, res) => {
   const { username, password, next } = req.body;
   try {
@@ -302,19 +314,19 @@ app.post('/api/login', async (req, res) => {
     }
 
     const user = result.rows[0];
-    // [VULNERABILITY: OPEN REDIRECT]
-    // Mengembalikan URL tujuan dari parameter 'next' tanpa validasi domain tujuan
-    const redirectUrl = next || '/dashboard';
+    
+    const safeRedirectUrl = sanitizeRedirectPath(next);
 
-    return res.json({
+    return res.status(200).json({
       token: `elbase-session-${user.username}`,
       username: user.username,
-      redirectUrl
+      redirectUrl: safeRedirectUrl
     });
   } catch (err) {
     return res.status(500).json({ message: 'Database error: ' + err.message });
   }
 });
+
 
 app.post('/api/signup', async (req, res) => {
   const { username, password } = req.body;
@@ -331,9 +343,7 @@ app.post('/api/signup', async (req, res) => {
   }
 });
 
-// =========================================================================
 // 2. STUDENTS DIRECTORY & SEARCH API (VULNERABLE TO ReDoS / DoS)
-// =========================================================================
 app.get('/api/students', async (req, res) => {
   const q = req.query.q ? req.query.q.trim() : '';
 
